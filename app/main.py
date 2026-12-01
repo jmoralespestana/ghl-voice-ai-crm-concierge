@@ -8,6 +8,7 @@ from typing import Any, Literal
 import urllib.parse
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -56,6 +57,12 @@ app = FastAPI(
     title="Horizon Estates — GoHighLevel API v2, Dual Voice AI & HITL Concierge",
     version="0.1.0",
     lifespan=lifespan,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 if STATIC_DIR.exists():
@@ -133,7 +140,17 @@ class VoiceCallCompleteRequest(BaseModel):
 
 @app.get("/", include_in_schema=False)
 def serve_dual_view_ui() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+
+
+@app.get("/styles.css", include_in_schema=False)
+def serve_root_styles_css() -> FileResponse:
+    return FileResponse(STATIC_DIR / "styles.css", media_type="text/css")
+
+
+@app.get("/app.js", include_in_schema=False)
+def serve_root_app_js() -> FileResponse:
+    return FileResponse(STATIC_DIR / "app.js", media_type="application/javascript")
 
 
 @app.get("/api/v1/auth/pin-status")

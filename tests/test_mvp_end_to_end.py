@@ -314,6 +314,10 @@ def test_english_ui_and_guardrail_flow(isolated_env: Path) -> None:
         html = client.get("/").text
         assert '<html lang="en">' in html
         assert "Staff HITL Cockpit" in html
+        assert client.get("/styles.css").status_code == 200
+        assert client.get("/static/styles.css").status_code == 200
+        assert client.get("/app.js").status_code == 200
+        assert client.get("/static/app.js").status_code == 200
 
         # Reset demo in English mode -> seeds 3 English deals
         r_reset = client.post("/api/v1/cockpit/reset?lang=en")

@@ -1,3 +1,9 @@
+const IS_FILE_PROTO = window.location.protocol === "file:";
+const API_BASE = IS_FILE_PROTO ? "http://localhost:8090" : "";
+const WS_BASE = IS_FILE_PROTO
+  ? "ws://localhost:8090"
+  : `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`;
+
 const SILENT_WAV_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
@@ -119,7 +125,7 @@ async function playSofiaMp3(mp3Base64, fallbackText = "", onEnded = null) {
   let b64 = mp3Base64 || "";
   if (!b64 && fallbackText) {
     try {
-      const r = await fetch("/api/v1/voice/tts", {
+      const r = await fetch(`${API_BASE}/api/v1/voice/tts`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: fallbackText, lang: state.lang }),
@@ -393,7 +399,7 @@ function switchView(target) {
 }
 
 async function loadLots() {
-  const res = await fetch("/api/v1/lots");
+  const res = await fetch(`${API_BASE}/api/v1/lots`);
   const data = await res.json();
   state.lots = data.lots || [];
   renderLots();
@@ -441,7 +447,7 @@ async function selectLot(code) {
 async function updateQuote() {
   if (!state.lots.length) return;
   const en = isEn();
-  const res = await fetch("/api/v1/financing/quote", {
+  const res = await fetch(`${API_BASE}/api/v1/financing/quote`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -488,7 +494,7 @@ async function quickChat(message) {
   const defaultName = isEn() ? "Alex Rivera (Demo Buyer)" : "Prospecto Demo";
   const name = document.getElementById("buyer-name").value || defaultName;
   const phone = document.getElementById("buyer-phone").value || "+17605550199";
-  const res = await fetch("/api/v1/chat", {
+  const res = await fetch(`${API_BASE}/api/v1/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -570,7 +576,7 @@ async function toggleVoiceCall() {
     : "⏳ Conectando línea web segura con Sofía…";
   drawer.classList.remove("hidden");
 
-  const sessRes = await fetch("/api/v1/voice/session", {
+  const sessRes = await fetch(`${API_BASE}/api/v1/voice/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ provider, buyer_name: name, buyer_phone: phone, lang: state.lang }),
@@ -591,14 +597,13 @@ async function toggleVoiceCall() {
     return;
   }
 
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const qs = new URLSearchParams({
     buyer_name: name,
     buyer_phone: phone,
     lot_code: state.selectedLot,
     lang: state.lang,
   });
-  const ws = new WebSocket(`${proto}//${location.host}/api/v1/voice/gemini-live/ws?${qs}`);
+  const ws = new WebSocket(`${WS_BASE}/api/v1/voice/gemini-live/ws?${qs}`);
   state.voiceWs = ws;
   state.voiceStartedAt = Date.now();
   btn.classList.add("active-call");
@@ -832,7 +837,7 @@ async function triggerHitl(contactId, action) {
       ) || "";
     if (!customMessage) return;
   }
-  await fetch("/api/v1/hitl/action", {
+  await fetch(`${API_BASE}/api/v1/hitl/action`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -849,14 +854,14 @@ async function runDeadLeadsReactivation() {
   const btn = document.getElementById("btn-reactivate");
   btn.disabled = true;
   btn.textContent = isEn() ? "Reactivating & syncing GHL v2…" : "Reactivando y sincronizando GHL…";
-  await fetch(`/api/v1/reactivation/run?lang=${encodeURIComponent(state.lang)}`, { method: "POST" });
+  await fetch(`${API_BASE}/api/v1/reactivation/run?lang=${encodeURIComponent(state.lang)}`, { method: "POST" });
   btn.disabled = false;
   btn.textContent = isEn() ? "✓ Archive Reactivated" : "✓ Base Reactivada";
   await refreshSnapshot();
 }
 
 async function verifyGhlLive() {
-  const res = await fetch("/api/v1/ghl/verify", { method: "POST" });
+  const res = await fetch(`${API_BASE}/api/v1/ghl/verify`, { method: "POST" });
   const data = await res.json();
   alert(
     isEn()
@@ -873,7 +878,7 @@ async function resetDemo() {
     btn.textContent = isEn() ? "⏳ Syncing GHL v2…" : "⏳ Sincronizando GHL…";
   }
   try {
-    await fetch(`/api/v1/cockpit/reset?lang=${encodeURIComponent(state.lang)}`, { method: "POST" });
+    await fetch(`${API_BASE}/api/v1/cockpit/reset?lang=${encodeURIComponent(state.lang)}`, { method: "POST" });
     await refreshSnapshot();
     if (btn) btn.textContent = isEn() ? "✓ Demo + GHL Ready" : "✓ Demo + GHL Listos";
   } finally {
@@ -887,7 +892,7 @@ async function resetDemo() {
 }
 
 async function refreshSnapshot() {
-  const res = await fetch("/api/v1/cockpit/snapshot");
+  const res = await fetch(`${API_BASE}/api/v1/cockpit/snapshot`);
   const snap = await res.json();
   state.snapshot = snap;
   renderSnapshot(snap);
@@ -1065,7 +1070,7 @@ document.querySelectorAll("#doc-buttons .chip-btn").forEach((b) => {
 
 async function checkPinGate() {
   try {
-    const res = await fetch("/api/v1/auth/pin-status");
+    const res = await fetch(`${API_BASE}/api/v1/auth/pin-status`);
     const data = await res.json();
     const modal = document.getElementById("pin-gate-modal");
     if (data.pin_required && sessionStorage.getItem("demo_pin_ok") !== "1") {
@@ -1079,7 +1084,7 @@ async function submitPinGate(e) {
   unlockBrowserAudio();
   const pin = document.getElementById("pin-gate-input").value.trim();
   const errEl = document.getElementById("pin-gate-error");
-  const res = await fetch("/api/v1/auth/verify-pin", {
+  const res = await fetch(`${API_BASE}/api/v1/auth/verify-pin`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ pin }),
@@ -1094,8 +1099,19 @@ async function submitPinGate(e) {
 }
 
 // SSE live subscription
-const evtSource = new EventSource("/api/v1/events/stream");
-evtSource.onmessage = () => refreshSnapshot();
+try {
+  const evtSource = new EventSource(`${API_BASE}/api/v1/events/stream`);
+  evtSource.onmessage = () => refreshSnapshot();
+} catch (_) {}
 
 applyLocaleChrome();
-checkPinGate().then(loadLots).then(refreshSnapshot);
+checkPinGate()
+  .then(loadLots)
+  .then(refreshSnapshot)
+  .catch(() => {
+    const ghlPill = document.getElementById("ghl-status-pill");
+    if (ghlPill) {
+      ghlPill.className = "pill preview";
+      ghlPill.textContent = "⚠️ Start server at http://localhost:8090";
+    }
+  });
