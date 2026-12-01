@@ -12,6 +12,7 @@ from app.adapters.crm import DualWriteCRMOrchestrator
 from app.config import Settings, get_settings
 from app.db import get_connection, new_id, utc_now_iso
 from app.domain import (
+    CA_TWO_PARTY_NOTICE_EN,
     CA_TWO_PARTY_NOTICE_ES,
     SEED_LOTS,
     calculate_seller_financing,
@@ -312,14 +313,18 @@ class GeminiLiveVoiceAdapter:
         *,
         buyer_name: str,
         buyer_phone: str,
+        lang: str = "es",
     ) -> dict[str, Any]:
         session_id = f"gemlive-{new_id()[:12]}"
+        is_en = (lang or "es").lower().startswith("en")
+        notice = CA_TWO_PARTY_NOTICE_EN if is_en else CA_TWO_PARTY_NOTICE_ES
         return {
             "provider": self.name,
             "session_id": session_id,
             "exposes_phone_number": False,
             "public_phone_number": None,
-            "ca_632_opening_es": CA_TWO_PARTY_NOTICE_ES,
+            "ca_632_opening_es": notice,
+            "ca_632_opening_en": CA_TWO_PARTY_NOTICE_EN,
             "gemini_native_audio_ready": self.settings.gemini_configured,
             "ws_endpoint": "/api/v1/voice/gemini-live/ws",
             "turn_webhook_endpoint": "/api/v1/voice/gemini-live/turn",
@@ -364,7 +369,10 @@ class RetellVoiceAdapter:
         *,
         buyer_name: str,
         buyer_phone: str,
+        lang: str = "es",
     ) -> dict[str, Any]:
+        is_en = (lang or "es").lower().startswith("en")
+        notice = CA_TWO_PARTY_NOTICE_EN if is_en else CA_TWO_PARTY_NOTICE_ES
         if not self.settings.retell_configured:
             return {
                 "provider": self.name,
@@ -372,7 +380,8 @@ class RetellVoiceAdapter:
                 "session_id": f"retell-sbx-{new_id()[:10]}",
                 "exposes_phone_number": self.exposes_phone_number,
                 "public_phone_number": self.settings.RETELL_PUBLIC_PHONE.strip() or None,
-                "ca_632_opening_es": CA_TWO_PARTY_NOTICE_ES,
+                "ca_632_opening_es": notice,
+                "ca_632_opening_en": CA_TWO_PARTY_NOTICE_EN,
                 "retell_access_token": None,
                 "detail": "Set RETELL_API_KEY & RETELL_AGENT_ID in .env to issue live WebRTC Retell tokens.",
             }
@@ -391,7 +400,7 @@ class RetellVoiceAdapter:
                     "retell_llm_dynamic_variables": {
                         "buyer_name": buyer_name,
                         "buyer_phone": buyer_phone,
-                        "ca_632_notice": CA_TWO_PARTY_NOTICE_ES,
+                        "ca_632_notice": notice,
                     },
                 },
             )
@@ -403,7 +412,8 @@ class RetellVoiceAdapter:
                 "session_id": payload.get("call_id", f"retell-{new_id()[:8]}"),
                 "exposes_phone_number": self.exposes_phone_number,
                 "public_phone_number": self.settings.RETELL_PUBLIC_PHONE.strip() or None,
-                "ca_632_opening_es": CA_TWO_PARTY_NOTICE_ES,
+                "ca_632_opening_es": notice,
+                "ca_632_opening_en": CA_TWO_PARTY_NOTICE_EN,
                 "retell_access_token": payload.get("access_token"),
             }
         finally:
@@ -602,17 +612,27 @@ def normalize_spanish_tts_text(text: str) -> str:
     return s
 
 
-async def synthesize_spanish_speech_mp3_b64(
-    text: str, settings: Settings | None = None
+def normalize_english_tts_text(text: str) -> str:
+    """Cleans markdown formatting and statutory symbols for crisp US English TTS."""
+    s = re.sub(r"[*`•📋✅⚠️🛑🎙️📅⚖️]", "", text or "")
+    s = re.sub(r"§\s*(\d+)", r"Section \1", s)
+    s = re.sub(r"/mo\b", " per month", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+async def synthesize_speech_mp3_b64(
+    text: str, lang: str = "es", settings: Settings | None = None
 ) -> str:
     """
-    Synthesizes natural US-Hispanic voice (`es-US-Journey-F`) into base64 MP3 via Google Cloud TTS
-    using local Google Cloud ADC (`VERTEX_PROJECT_ID`). Works on Linux/macOS/iOS/Android without browser voices.
+    Synthesizes natural US English (`en-US-Journey-F`) or US Hispanic (`es-US-Journey-F`)
+    into base64 MP3 via Google Cloud TTS using local Google Cloud ADC (`VERTEX_PROJECT_ID`).
     """
-    cleaned = normalize_spanish_tts_text(text)
+    is_en = (lang or "es").lower().startswith("en")
+    cleaned = normalize_english_tts_text(text) if is_en else normalize_spanish_tts_text(text)
     if not cleaned:
         return ""
-    cache_key = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
+    cache_key = hashlib.sha256(f"{'en' if is_en else 'es'}:{cleaned}".encode("utf-8")).hexdigest()[:24]
     if cache_key in _TTS_CACHE:
         return _TTS_CACHE[cache_key]
 
@@ -623,8 +643,14 @@ async def synthesize_spanish_speech_mp3_b64(
         import asyncio
 
         token = await asyncio.to_thread(_get_gcp_bearer_token)
+        lang_code = "en-US" if is_en else "es-US"
+        voice_candidates = (
+            ("en-US-Journey-F", "en-US-Neural2-F")
+            if is_en
+            else ("es-US-Journey-F", "es-US-Neural2-A")
+        )
         async with httpx.AsyncClient(timeout=8.0) as client:
-            for voice_name in ("es-US-Journey-F", "es-US-Neural2-A"):
+            for voice_name in voice_candidates:
                 resp = await client.post(
                     "https://texttospeech.googleapis.com/v1/text:synthesize",
                     headers={
@@ -634,7 +660,7 @@ async def synthesize_spanish_speech_mp3_b64(
                     },
                     json={
                         "input": {"text": cleaned[:1500]},
-                        "voice": {"languageCode": "es-US", "name": voice_name},
+                        "voice": {"languageCode": lang_code, "name": voice_name},
                         "audioConfig": {"audioEncoding": "MP3"},
                     },
                 )
@@ -647,6 +673,22 @@ async def synthesize_spanish_speech_mp3_b64(
     except Exception:
         return ""
     return ""
+
+
+async def synthesize_spanish_speech_mp3_b64(
+    text: str, settings: Settings | None = None
+) -> str:
+    return await synthesize_speech_mp3_b64(text, lang="es", settings=settings)
+
+
+COMPANY_KNOWLEDGE_GROUNDING_EN = """
+IMMUTABLE COMPANY GROUNDING (HORIZON ESTATES DEMO):
+- Demo Entity: Horizon Estates (High Desert seller-financed land operator).
+- Demo Office: 100 High Desert Blvd, Suite 200, Apple Valley, CA (San Bernardino County).
+- GEOGRAPHIC COVERAGE: Currently operating EXCLUSIVELY in CALIFORNIA (Apple Valley, Victorville, Hesperia, and Phelan).
+- OUT-OF-STATE INQUIRIES (Colorado, Texas, Arizona, Nevada, Florida, etc.): We DO NOT have land inventory or services in Colorado or outside California today. State clearly that we only operate in California right now and ask if they want to review California parcels.
+- WHAT WE OFFER: Direct seller-financed land parcels (no bank underwriting; ITIN, Passport, or SSN accepted). We do NOT build homes or originate third-party mortgages.
+"""
 
 
 COMPANY_KNOWLEDGE_GROUNDING_ES = """
@@ -669,6 +711,7 @@ async def run_vertex_gemini_voice_agent_turn(
     audio_bytes: bytes | None = None,
     audio_mime_type: str = "audio/wav",
     include_tts_audio: bool = True,
+    lang: str = "es",
     settings: Settings | None = None,
     db_path: str | None = None,
 ) -> dict[str, Any]:
@@ -677,10 +720,11 @@ async def run_vertex_gemini_voice_agent_turn(
     1. Respects `HUMAN_TAKEN_OVER` lock immediately.
     2. Loads recent conversation history for true multi-turn continuity.
     3. Accepts raw microphone audio (`audio/webm`, `audio/wav`) or text, invokes Gemini Function Calling,
-       and synthesizes real `es-US-Journey-F` MP3 audio so Linux/iOS/Android browsers play crystal-clear voice.
+       and synthesizes real neural MP3 audio (`en-US` or `es-US`).
     """
     from google.genai import types
 
+    is_en = (lang or "es").lower().startswith("en")
     cfg = settings or get_settings()
     contact = get_or_create_contact(
         full_name=buyer_name,
@@ -694,7 +738,11 @@ async def run_vertex_gemini_voice_agent_turn(
             contact_id=contact["id"],
             sender_role="BUYER",
             channel="VOICE_GEMINI_LIVE",
-            body=spoken_text or "[Audio entrante mientras asesor humano tiene control]",
+            body=spoken_text or (
+                "[Inbound audio while human closer holds takeover lock]"
+                if is_en
+                else "[Audio entrante mientras asesor humano tiene control]"
+            ),
             db_path=db_path,
         )
         return {
@@ -746,26 +794,45 @@ async def run_vertex_gemini_voice_agent_turn(
     lot_catalog_context = json.dumps(
         [lot.to_public_dict() for lot in SEED_LOTS], ensure_ascii=False
     )
-    sys_prompt = (
-        "Eres Sofía, recepcionista telefónica de Horizon Estates en el High Desert (Apple Valley). "
-        "Mantienes una conversación fluida, natural, amable y ejecutiva en español (2 a 3 oraciones breves para hablar por teléfono, "
-        "CERO asteriscos, CERO viñetas markdown).\n"
-        f"{COMPANY_KNOWLEDGE_GROUNDING_ES}\n"
-        "REGLAS ESTRICTAS DE HERRAMIENTAS Y SEGURIDAD:\n"
-        "1. Si preguntan por estados donde NO operamos (ej. Colorado, Texas, Florida, Arizona) o servicios que NO damos, "
-        "responde honestamente que NO tenemos cobertura ahí hoy (solo en California: Apple Valley, Victorville y Hesperia) "
-        "y pregunta amablemente si le interesa evaluar California.\n"
-        "2. Para consultar inventario, calcular mensualidades, escalar rebajas menores al enganche mínimo o agendar visitas, "
-        "invoca SIEMPRE tus herramientas (`list_available_lots`, `calculate_financing_plan`, `request_hitl_sales_exception`, `book_land_consultation`).\n"
-        "3. JAMÁS inventes precios ni aceptes enganches menores al mínimo oficial: si ofrecen menos, llama `request_hitl_sales_exception`.\n"
-        "4. JAMÁS vendas ni agendes sobre `LOT-PH-04` (Phelan) porque está APARTADO.\n"
-        f"Catálogo verificado en vivo: {lot_catalog_context}\n"
-        f"Datos del interlocutor: nombre={buyer_name}, teléfono={buyer_phone}, lote preseleccionado={lot_code}."
-    )
+    if is_en:
+        sys_prompt = (
+            "You are Sofia, voice AI receptionist at Horizon Estates in Apple Valley, California. "
+            "Speak in natural, warm, concise US English (2 to 3 short spoken sentences, ZERO markdown asterisks or bullets).\n"
+            f"{COMPANY_KNOWLEDGE_GROUNDING_EN}\n"
+            "STRICT TOOL & GUARDRAIL RULES:\n"
+            "1. If asked about out-of-state coverage (Colorado, Texas, Florida, Arizona, etc.), state clearly that we ONLY operate in California today and ask if they want to review California parcels.\n"
+            "2. Always call your deterministic tools (`list_available_lots`, `calculate_financing_plan`, `request_hitl_sales_exception`, `book_land_consultation`) for pricing, below-minimum down payments, or booking.\n"
+            "3. NEVER invent prices or approve down payments below policy minimum: call `request_hitl_sales_exception`.\n"
+            "4. NEVER book or sell `LOT-PH-04` (Phelan) because it is RESERVED in live inventory.\n"
+            f"Live verified catalog: {lot_catalog_context}\n"
+            f"Caller context: name={buyer_name}, phone={buyer_phone}, selected_lot={lot_code}."
+        )
+    else:
+        sys_prompt = (
+            "Eres Sofía, recepcionista telefónica de Horizon Estates en el High Desert (Apple Valley). "
+            "Mantienes una conversación fluida, natural, amable y ejecutiva en español (2 a 3 oraciones breves para hablar por teléfono, "
+            "CERO asteriscos, CERO viñetas markdown).\n"
+            f"{COMPANY_KNOWLEDGE_GROUNDING_ES}\n"
+            "REGLAS ESTRICTAS DE HERRAMIENTAS Y SEGURIDAD:\n"
+            "1. Si preguntan por estados donde NO operamos (ej. Colorado, Texas, Florida, Arizona) o servicios que NO damos, "
+            "responde honestamente que NO tenemos cobertura ahí hoy (solo en California: Apple Valley, Victorville y Hesperia) "
+            "y pregunta amablemente si le interesa evaluar California.\n"
+            "2. Para consultar inventario, calcular mensualidades, escalar rebajas menores al enganche mínimo o agendar visitas, "
+            "invoca SIEMPRE tus herramientas (`list_available_lots`, `calculate_financing_plan`, `request_hitl_sales_exception`, `book_land_consultation`).\n"
+            "3. JAMÁS inventes precios ni aceptes enganches menores al mínimo oficial: si ofrecen menos, llama `request_hitl_sales_exception`.\n"
+            "4. JAMÁS vendas ni agendes sobre `LOT-PH-04` (Phelan) porque está APARTADO.\n"
+            f"Catálogo verificado en vivo: {lot_catalog_context}\n"
+            f"Datos del interlocutor: nombre={buyer_name}, teléfono={buyer_phone}, lote preseleccionado={lot_code}."
+        )
 
     transcribed_from_audio = ""
     if audio_bytes and not spoken_text:
         try:
+            tr_prompt = (
+                "Transcribe accurately in English what the caller says in this audio. If there is only silence or noise with no words, reply strictly: [SILENCE]"
+                if is_en
+                else "Transcribe exactamente en español lo que dice la persona en este audio. Si solo hay silencio o ruido sin palabras, responde exactamente: [SILENCIO]"
+            )
             tr_resp = await client.aio.models.generate_content(
                 model=cfg.GEMINI_MODEL,
                 contents=[
@@ -775,9 +842,7 @@ async def run_vertex_gemini_voice_agent_turn(
                             types.Part.from_bytes(
                                 data=audio_bytes, mime_type=audio_mime_type or "audio/webm"
                             ),
-                            types.Part.from_text(
-                                text="Transcribe exactamente en español lo que dice la persona en este audio. Si solo hay silencio o ruido sin palabras, responde exactamente: [SILENCIO]"
-                            ),
+                            types.Part.from_text(text=tr_prompt),
                         ],
                     )
                 ],
@@ -788,11 +853,17 @@ async def run_vertex_gemini_voice_agent_turn(
             transcribed_from_audio = ""
 
     if audio_bytes and not spoken_text and (
-        not transcribed_from_audio or "[silencio]" in transcribed_from_audio.lower()
+        not transcribed_from_audio
+        or "[silencio]" in transcribed_from_audio.lower()
+        or "[silence]" in transcribed_from_audio.lower()
     ):
-        msg_retry = "Disculpa, no alcancé a escucharte con claridad. ¿Me puedes repetir tu pregunta?"
+        msg_retry = (
+            "Sorry, I didn't catch that clearly — could you repeat your question?"
+            if is_en
+            else "Disculpa, no alcancé a escucharte con claridad. ¿Me puedes repetir tu pregunta?"
+        )
         b64_retry = (
-            await synthesize_spanish_speech_mp3_b64(msg_retry, cfg)
+            await synthesize_speech_mp3_b64(msg_retry, lang=lang, settings=cfg)
             if include_tts_audio
             else ""
         )
@@ -802,7 +873,7 @@ async def run_vertex_gemini_voice_agent_turn(
             "bot_silenced": False,
             "hitl_state": contact["hitl_state"],
             "pipeline_stage": contact["pipeline_stage"],
-            "user_transcript": "[Silencio o audio muy bajo]",
+            "user_transcript": "[Silence / low mic level]" if is_en else "[Silencio o audio muy bajo]",
             "tool_calls": [],
             "spoken_text_es": msg_retry,
             "audio_mp3_base64": b64_retry,
@@ -818,7 +889,11 @@ async def run_vertex_gemini_voice_agent_turn(
         user_parts.append(
             types.Part.from_text(
                 text=spoken_text
-                or "Escucha el audio del cliente en español y respóndele de forma natural."
+                or (
+                    "Listen to the caller's audio in English and respond naturally."
+                    if is_en
+                    else "Escucha el audio del cliente en español y respóndele de forma natural."
+                )
             )
         )
     else:
@@ -864,7 +939,9 @@ async def run_vertex_gemini_voice_agent_turn(
         )
 
     spoken_reply = (resp.text or "").replace("**", "").replace("*", "").replace("`", "").strip()
-    user_label = spoken_text or transcribed_from_audio or "[Audio de voz del cliente]"
+    user_label = spoken_text or transcribed_from_audio or (
+        "[Caller voice audio]" if is_en else "[Audio de voz del cliente]"
+    )
     record_message(
         contact_id=contact["id"],
         sender_role="BUYER",
@@ -884,7 +961,7 @@ async def run_vertex_gemini_voice_agent_turn(
         )
 
     audio_mp3_b64 = (
-        await synthesize_spanish_speech_mp3_b64(spoken_reply, cfg)
+        await synthesize_speech_mp3_b64(spoken_reply, lang=lang, settings=cfg)
         if (include_tts_audio and spoken_reply)
         else ""
     )
@@ -893,7 +970,11 @@ async def run_vertex_gemini_voice_agent_turn(
         orchestrator = DualWriteCRMOrchestrator(settings=cfg, db_path=db_path)
         await orchestrator.sync(
             contact["id"],
-            note_body=f"🎙️ [CONVERSACIÓN VOZ GEMINI]\nCliente: {user_label}\nSofía: {spoken_reply}",
+            note_body=(
+                f"🎙️ [GEMINI VOICE CALL]\nCaller: {user_label}\nSofia: {spoken_reply}"
+                if is_en
+                else f"🎙️ [CONVERSACIÓN VOZ GEMINI]\nCliente: {user_label}\nSofía: {spoken_reply}"
+            ),
         )
 
     with get_connection(db_path) as conn:

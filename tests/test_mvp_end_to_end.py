@@ -307,3 +307,63 @@ def test_ghl_native_human_outbound_webhook_locks_bot_and_dead_leads_reactivate(
         )
         assert r_wh.status_code == 200
         assert r_wh.json()["status"] == "human_takeover_locked"
+
+
+def test_english_ui_and_guardrail_flow(isolated_env: Path) -> None:
+    with TestClient(app) as client:
+        html = client.get("/").text
+        assert '<html lang="en">' in html
+        assert "Staff HITL Cockpit" in html
+
+        # Reset demo in English mode -> seeds 3 English deals
+        r_reset = client.post("/api/v1/cockpit/reset?lang=en")
+        assert r_reset.status_code == 200
+        assert r_reset.json()["ghl_seeded_contacts"] == 3
+
+        # Reserved parcel blocked in English
+        r_res = client.post(
+            "/api/v1/chat",
+            json={
+                "full_name": "Alex Rivera",
+                "phone": "+17605550191",
+                "message": "I want to put a deposit down today on the 5-acre parcel in Phelan.",
+                "selected_lot_code": "LOT-PH-04",
+                "lang": "en",
+            },
+        )
+        assert r_res.status_code == 200
+        assert r_res.json()["guardrail_triggered"] == "INVENTORY_RESERVED_BLOCK"
+        assert "Reserved" in r_res.json()["reply"]
+
+        # Below-minimum negotiation triggers HITL in English
+        r_hitl = client.post(
+            "/api/v1/chat",
+            json={
+                "full_name": "Alex Rivera",
+                "phone": "+17605550192",
+                "message": "I only have $2,500 cash today for the Apple Valley parcel — can you approve an exception?",
+                "selected_lot_code": "LOT-AV-01",
+                "lang": "en",
+            },
+        )
+        assert r_hitl.status_code == 200
+        assert r_hitl.json()["hitl_state"] == "PENDING_HITL"
+        assert "Sales Director" in r_hitl.json()["reply"]
+
+        # WebSocket greeting in English
+        with client.websocket_connect(
+            "/api/v1/voice/gemini-live/ws?buyer_name=Alex+Rivera&buyer_phone=%2B17605550193&lot_code=LOT-AV-01&lang=en"
+        ) as ws:
+            greeting = ws.receive_json()
+            assert greeting["type"] == "ca_632_greeting"
+            assert "California Penal Code Section 632" in greeting["spoken_text_es"]
+            ws.send_json(
+                {
+                    "type": "user_utterance",
+                    "text": "Do you have land parcels in Colorado?",
+                    "lang": "en",
+                }
+            )
+            turn = ws.receive_json()
+            assert turn["guardrail_triggered"] == "OUT_OF_STATE_COVERAGE"
+            assert "exclusively in California" in turn["spoken_text_es"]

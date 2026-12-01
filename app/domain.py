@@ -20,6 +20,12 @@ CA_TWO_PARTY_NOTICE_ES = (
     "es grabada y atendida inicialmente por Sofía, nuestra asistente virtual."
 )
 
+CA_TWO_PARTY_NOTICE_EN = (
+    "Thank you for calling Horizon Estates. "
+    "For quality assurance and in compliance with California Penal Code Section 632, "
+    "this conversation is recorded and assisted initially by Sofia, our virtual concierge."
+)
+
 
 @dataclass(frozen=True)
 class LandLot:
@@ -36,6 +42,9 @@ class LandLot:
     gps_coordinates: str
     status: LotStatus
     badge_es: str
+    zoning_en: str = ""
+    utilities_summary_en: str = ""
+    badge_en: str = ""
 
     def to_public_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -60,6 +69,9 @@ SEED_LOTS: tuple[LandLot, ...] = (
         gps_coordinates="34.5008,-117.1859",
         status="AVAILABLE",
         badge_es="Disponible · Agua y Luz a Pie de Calle",
+        zoning_en="Residential R-1 (Single-Family Home / ADU)",
+        utilities_summary_en="Municipal water & power at paved street frontage",
+        badge_en="Available · Water & Power at Street",
     ),
     LandLot(
         code="LOT-VV-02",
@@ -75,6 +87,9 @@ SEED_LOTS: tuple[LandLot, ...] = (
         gps_coordinates="34.5362,-117.2928",
         status="LAST_UNIT",
         badge_es="Último Lote en Esta Cuadra",
+        zoning_en="Residential / I-15 Growth Corridor",
+        utilities_summary_en="Street-front power, 6 mins from I-15 Freeway & retail centers",
+        badge_en="Last Parcel on This Block",
     ),
     LandLot(
         code="LOT-HE-03",
@@ -90,6 +105,9 @@ SEED_LOTS: tuple[LandLot, ...] = (
         gps_coordinates="34.4264,-117.3009",
         status="AVAILABLE",
         badge_es="Disponible · Ideal Rancho Familiar",
+        zoning_en="Agricultural Residential A-1 (Ranch, Horses, Manufactured Home)",
+        utilities_summary_en="Zoned for horses, workshop & manufactured home; corner power",
+        badge_en="Available · Equestrian Ranch Parcel",
     ),
     LandLot(
         code="LOT-PH-04",
@@ -105,6 +123,9 @@ SEED_LOTS: tuple[LandLot, ...] = (
         gps_coordinates="34.4267,-117.5723",
         status="RESERVED",
         badge_es="Apartado · Bloqueado por Inventario",
+        zoning_en="Rural Large Parcel RL-5",
+        utilities_summary_en="5 flat acres with panoramic Wrightwood mountain views",
+        badge_en="Reserved · Hard-Locked in Inventory",
     ),
 )
 
@@ -200,56 +221,81 @@ SEED_DEAD_LEADS: tuple[dict[str, Any], ...] = (
     {
         "id": "dl-2023-01",
         "full_name": "Prospecto Demo 01 (Apple Valley)",
+        "full_name_en": "Dormant Lead 01 — Marcus Vance (Apple Valley)",
         "phone": "+17605550141",
         "origin_channel": "Facebook Marketplace / Orgánico (May 2024)",
+        "origin_channel_en": "Facebook Marketplace / Organic (May 2024)",
         "last_note": "Preguntó por medio acre en Apple Valley con ITIN; sin seguimiento previo.",
+        "last_note_en": "Inquired about 0.5-acre parcel in Apple Valley with ITIN; never followed up.",
         "estimated_down_usd": 4500,
         "reactivation_outcome": "HOT_BOOKED",
         "ai_opening_es": "Hola, soy Sofía de Horizon Estates. Vi que el año pasado buscabas medio acre con ITIN en Apple Valley; acaba de liberarse Vista del Sol con agua y luz desde $3,500 de enganche. ¿Sigues buscando terreno o ya compraste?",
+        "ai_opening_en": "Hi Marcus, this is Sofia at Horizon Estates. You inquired last year about a half-acre parcel in Apple Valley — Vista del Sol just opened with street water & power starting at $3,500 down. Are you still in the market?",
         "simulated_reply_es": "¡Hola! Justo tengo $4,500 ahorrados y no habíamos encontrado quién acepte ITIN sin banco. ¿Podemos verlo este sábado?",
+        "simulated_reply_en": "Yes! I have $4,500 saved up and want seller financing without bank underwriting. Can we tour it this Saturday?",
     },
     {
         "id": "dl-2023-02",
         "full_name": "Prospecto Demo 02 (Hesperia)",
+        "full_name_en": "Dormant Lead 02 — Elena Rostova (Hesperia)",
         "phone": "+17605550142",
         "origin_channel": "Instagram DM Orgánico (Nov 2023)",
+        "origin_channel_en": "Social Inbound DM (Nov 2023)",
         "last_note": "Pidió mensualidades para rancho en Hesperia; quedó en visto.",
+        "last_note_en": "Asked for monthly terms on Hesperia ranch parcel; went cold.",
         "estimated_down_usd": 8000,
         "reactivation_outcome": "HOT_BOOKED",
         "ai_opening_es": "Hola, te escribe Sofía de Horizon Estates. Nos consultaste por redes sobre terrenos grandes para rancho en Hesperia; tenemos 2.5 acres zonificación caballos (A-1) con financiamiento directo. ¿Te envío el cálculo de mensualidad?",
+        "ai_opening_en": "Hi Elena, Sofia from Horizon Estates here. Following up on your ranch inquiry — we have 2.5 equestrian-zoned acres (A-1) in Hesperia with owner financing. Want me to send the exact monthly breakdown?",
         "simulated_reply_es": "Sí por favor, tenemos $8,000 de enganche listos para este mes. Agéndame llamada con el asesor.",
+        "simulated_reply_en": "Please do — we have $8,000 ready for the down payment this month. Book me a closing call with your advisor.",
     },
     {
         "id": "dl-2024-03",
         "full_name": "Prospecto Demo 03 (Victorville)",
+        "full_name_en": "Dormant Lead 03 — Devon Brooks (Apple Valley)",
         "phone": "+17605550143",
         "origin_channel": "Llamada Perdida Domingo (Abr 2024)",
+        "origin_channel_en": "Missed Sunday Voicemail (Apr 2024)",
         "last_note": "Llamó domingo fuera de horario; buzón sin respuesta.",
+        "last_note_en": "Called after-hours on Sunday; voicemail went unanswered.",
         "estimated_down_usd": 2800,
         "reactivation_outcome": "PENDING_HITL",
         "ai_opening_es": "Hola, soy Sofía de Horizon Estates. Vimos tu consulta anterior por lotes cerca de la I-15 en el High Desert. ¿Aún te interesa invertir en tierra con financiamiento directo?",
+        "ai_opening_en": "Hi Devon, Sofia at Horizon Estates. Saw your missed inquiry on High Desert parcels near I-15 — are you still looking for seller-financed land?",
         "simulated_reply_es": "Me interesa el de Apple Valley pero hoy tengo $2,800 en efectivo de enganche, ¿me pueden hacer excepción si firmo el viernes?",
+        "simulated_reply_en": "Interested in Apple Valley, though I have $2,800 cash ready today — can your director approve an exception if I sign Friday?",
     },
     {
         "id": "dl-2024-04",
         "full_name": "Prospecto Demo 04 (Archivo)",
+        "full_name_en": "Dormant Lead 04 — Jordan Patel (Archive)",
         "phone": "+17605550144",
         "origin_channel": "Facebook Messenger (Sep 2024)",
+        "origin_channel_en": "Web Messenger (Sep 2024)",
         "last_note": "Preguntó ubicación y servicios.",
+        "last_note_en": "Asked about parcel GPS pin and utilities.",
         "estimated_down_usd": 0,
         "reactivation_outcome": "NURTURE",
         "ai_opening_es": "Hola, te saluda Sofía de Horizon Estates. ¿Sigues evaluando terrenos financiados para este trimestre?",
+        "ai_opening_en": "Hi Jordan, Sofia from Horizon Estates checking in — are you still evaluating California land parcels this quarter?",
         "simulated_reply_es": "Gracias Sofía, ya resolvimos por ahora, quizá el próximo año para inversión.",
+        "simulated_reply_en": "Thanks Sofia, holding off for now — maybe next year for an investment lot.",
     },
     {
         "id": "dl-2025-05",
         "full_name": "Prospecto Demo 05 (Inversión)",
+        "full_name_en": "Dormant Lead 05 — Rachel Kim (Victorville)",
         "phone": "+17605550145",
         "origin_channel": "Comentario en Video Social (Feb 2025)",
+        "origin_channel_en": "YouTube Inbound Comment (Feb 2025)",
         "last_note": "Comentó 'Info precio' en publicación de lotes.",
+        "last_note_en": "Commented requesting pricing sheet on I-15 corridor video.",
         "estimated_down_usd": 5000,
         "reactivation_outcome": "QUALIFIED_ITIN",
         "ai_opening_es": "Hola, nos pediste información en redes sobre terrenos en California. Con $5,000 de enganche calificas hoy mismo sin banco a Victorville (1 acre) o Apple Valley (0.5 acres). ¿Cuál zona prefieres?",
+        "ai_opening_en": "Hi Rachel, following up on your California parcel request — with $5,000 down you qualify immediately for Victorville (1 acre) or Apple Valley (0.5 acres). Which corridor do you prefer?",
         "simulated_reply_es": "El de 1 acre en Victorville cerca de la 15 suena excelente, mándame cómo queda a 60 meses.",
+        "simulated_reply_en": "The 1-acre parcel in Victorville near I-15 sounds great — send me the 60-month amortization numbers.",
     },
 )

@@ -22,10 +22,12 @@ from app.adapters.voice import (
     ingest_completed_voice_call,
     run_vertex_gemini_voice_agent_turn,
     synthesize_spanish_speech_mp3_b64,
+    synthesize_speech_mp3_b64,
 )
 from app.config import get_settings
 from app.db import get_connection, init_db, new_id, row_to_contact_dict, utc_now_iso
 from app.domain import (
+    CA_TWO_PARTY_NOTICE_EN,
     CA_TWO_PARTY_NOTICE_ES,
     DocType,
     SEED_DEAD_LEADS,
@@ -79,10 +81,12 @@ class BuyerChatRequest(BaseModel):
     term_months: int = 60
     doc_type: DocType = "ITIN"
     include_audio: bool = False
+    lang: Literal["es", "en"] = "es"
 
 
 class TtsRequest(BaseModel):
     text: str
+    lang: Literal["es", "en"] = "es"
 
 
 class PinVerifyRequest(BaseModel):
@@ -92,14 +96,16 @@ class PinVerifyRequest(BaseModel):
 class HitlActionRequest(BaseModel):
     contact_id: str
     action: Literal["APPROVE_EXCEPTION", "TAKE_OVER", "SEND_HUMAN_REPLY", "RELEASE_TO_AI"]
-    advisor_name: str = "Director Comercial (Ventas)"
+    advisor_name: str = ""
     custom_message: str = ""
+    lang: Literal["es", "en"] = "es"
 
 
 class VoiceSessionRequest(BaseModel):
     provider: Literal["gemini_live", "retell"] | None = None
     buyer_name: str = "Visitante Demo Apple Valley"
     buyer_phone: str = "+17605550177"
+    lang: Literal["es", "en"] = "es"
 
 
 class GeminiLiveTurnRequest(BaseModel):
@@ -108,6 +114,7 @@ class GeminiLiveTurnRequest(BaseModel):
     buyer_phone: str = "+17605550177"
     spoken_text: str
     selected_lot_code: str = "LOT-AV-01"
+    lang: Literal["es", "en"] = "es"
 
 
 class VoiceCallCompleteRequest(BaseModel):
@@ -182,12 +189,13 @@ async def buyer_chat_endpoint(payload: BuyerChatRequest) -> dict[str, Any]:
         term_months=payload.term_months,
         doc_type=payload.doc_type,
         include_audio=payload.include_audio,
+        lang=payload.lang,
     )
 
 
 @app.post("/api/v1/voice/tts")
 async def synthesize_tts_endpoint(payload: TtsRequest) -> dict[str, str]:
-    b64 = await synthesize_spanish_speech_mp3_b64(payload.text)
+    b64 = await synthesize_speech_mp3_b64(payload.text, lang=payload.lang)
     return {"audio_mp3_base64": b64}
 
 
@@ -239,10 +247,15 @@ def cockpit_snapshot_endpoint() -> dict[str, Any]:
                 "FROM crm_sync_events ORDER BY created_at DESC LIMIT 40"
             ).fetchall()
         ]
-        dead_leads = [
-            dict(r)
-            for r in conn.execute("SELECT * FROM dead_leads ORDER BY id ASC").fetchall()
-        ]
+        dl_meta = {item["id"]: item for item in SEED_DEAD_LEADS}
+        dead_leads = []
+        for r in conn.execute("SELECT * FROM dead_leads ORDER BY id ASC").fetchall():
+            d = dict(r)
+            meta = dl_meta.get(d["id"], {})
+            d["full_name_en"] = meta.get("full_name_en", d["full_name"])
+            d["origin_channel_en"] = meta.get("origin_channel_en", d["origin_channel"])
+            d["last_note_en"] = meta.get("last_note_en", d["last_note"])
+            dead_leads.append(d)
 
     return {
         "ghl": {
@@ -260,13 +273,13 @@ def cockpit_snapshot_endpoint() -> dict[str, Any]:
             "available_providers": [
                 {
                     "name": "gemini_live",
-                    "label": "Gemini Live WebSocket (0 Teléfono Expuesto · Demo Default)",
+                    "label": "Gemini Live WebSocket (Zero Phone Exposed · Default)",
                     "exposes_phone_number": False,
                     "ready": True,
                 },
                 {
                     "name": "retell",
-                    "label": "Retell AI (Web Call / PSTN Opcional)",
+                    "label": "Retell AI (Web Call / Optional PSTN)",
                     "exposes_phone_number": bool(cfg.RETELL_PUBLIC_PHONE.strip()),
                     "public_phone": cfg.RETELL_PUBLIC_PHONE.strip() or None,
                     "ready": cfg.retell_configured,
@@ -274,6 +287,7 @@ def cockpit_snapshot_endpoint() -> dict[str, Any]:
             ],
             "ca_632_two_party_consent": cfg.CALIFORNIA_TWO_PARTY_CONSENT,
             "ca_632_notice_es": CA_TWO_PARTY_NOTICE_ES,
+            "ca_632_notice_en": CA_TWO_PARTY_NOTICE_EN,
         },
         "contacts": contacts,
         "messages": messages,
@@ -292,19 +306,23 @@ async def hitl_action_endpoint(payload: HitlActionRequest) -> dict[str, Any]:
             action=payload.action,
             advisor_name=payload.advisor_name,
             custom_message=payload.custom_message,
+            lang=payload.lang,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/reactivation/run")
-async def run_reactivation_endpoint() -> dict[str, Any]:
-    return await run_dead_leads_reactivation_batch()
+async def run_reactivation_endpoint(lang: Literal["es", "en"] = "es") -> dict[str, Any]:
+    return await run_dead_leads_reactivation_batch(lang=lang)
 
 
 @app.post("/api/v1/cockpit/reset")
-async def reset_demo_state_endpoint(seed_ghl: bool = True) -> dict[str, Any]:
+async def reset_demo_state_endpoint(
+    seed_ghl: bool = True, lang: Literal["es", "en"] = "es"
+) -> dict[str, Any]:
     cfg = get_settings()
+    is_en = (lang or "es").lower().startswith("en")
     token, location_id, _ = _resolve_ghl_credentials(cfg)
 
     # 1. Purge previous Contacts & Opportunities in GoHighLevel Sandbox so GHL starts 100% clean
@@ -359,14 +377,14 @@ async def reset_demo_state_endpoint(seed_ghl: bool = True) -> dict[str, Any]:
                 """,
                 (
                     item["id"],
-                    item["full_name"],
+                    item["full_name_en"] if is_en else item["full_name"],
                     item["phone"],
-                    item["origin_channel"],
-                    item["last_note"],
+                    item["origin_channel_en"] if is_en else item["origin_channel"],
+                    item["last_note_en"] if is_en else item["last_note"],
                     item["estimated_down_usd"],
                     item["reactivation_outcome"],
-                    item["ai_opening_es"],
-                    item["simulated_reply_es"],
+                    item["ai_opening_en"] if is_en else item["ai_opening_es"],
+                    item["simulated_reply_en"] if is_en else item["simulated_reply_es"],
                 ),
             )
         conn.commit()
@@ -374,47 +392,96 @@ async def reset_demo_state_endpoint(seed_ghl: bool = True) -> dict[str, Any]:
     # 3. Seed 3 sanitized baseline leads across Pipeline & sync LIVE into GoHighLevel
     seeded_ids: list[str] = []
     if seed_ghl:
-        initial_showcase = [
-            {
-                "full_name": "Prospecto Inicial 01 (Nuevo Lead)",
-                "phone": "+17605550181",
-                "doc_type": "PASSPORT",
-                "lot_code": "LOT-AV-01",
-                "down_cents": 350_000,
-                "stage": "NEW_LEAD",
-                "hitl_state": "AI_AUTONOMOUS",
-                "origin": "WEB_PORTAL",
-                "buyer_msg": "Hola, vi la publicación de terrenos en Apple Valley. ¿Aceptan pasaporte vigente?",
-                "sofia_msg": "¡Sí! Calificas directo con Pasaporte o ITIN sin bancos desde $3,500 USD de enganche.",
-                "note": "[LEAD INICIAL DEMO] Consulta entrante por Apple Valley (LOT-AV-01) con Pasaporte.",
-            },
-            {
-                "full_name": "Prospecto Inicial 02 (Calificado ITIN)",
-                "phone": "+17605550182",
-                "doc_type": "ITIN",
-                "lot_code": "LOT-VV-02",
-                "down_cents": 500_000,
-                "stage": "QUALIFIED_ITIN",
-                "hitl_state": "AI_AUTONOMOUS",
-                "origin": "WHATSAPP_IA",
-                "buyer_msg": "Tengo ITIN y $5,000 USD listos para el lote de 1 acre cerca de la autopista 15 en Victorville.",
-                "sofia_msg": "Excelente, con $5,000 USD de enganche en LOT-VV-02 calificas inmediato a financiamiento directo.",
-                "note": "[CALIFICADO DEMO ITIN] $5,000 USD de enganche verificados para Victorville (LOT-VV-02).",
-            },
-            {
-                "full_name": "Prospecto Inicial 03 (Excepción HITL)",
-                "phone": "+17605550183",
-                "doc_type": "ITIN",
-                "lot_code": "LOT-HE-03",
-                "down_cents": 550_000,
-                "stage": "PENDING_HITL_APPROVAL",
-                "hitl_state": "PENDING_HITL",
-                "origin": "VOICE_GEMINI_LIVE",
-                "buyer_msg": "Me interesa el rancho de 2.5 acres en Hesperia; hoy cuento con $5,500 USD en mano para apartarlo.",
-                "sofia_msg": "El enganche mínimo oficial en Hesperia es $7,500 USD; envié tu oferta de $5,500 USD al Director Comercial (HITL) para revisión.",
-                "note": "⚠️ [ALERTA HITL DEMO] Oferta de $5,500 USD sobre LOT-HE-03 (mínimo $7,500 USD). Pendiente decisión en Cockpit.",
-            },
-        ]
+        if is_en:
+            initial_showcase = [
+                {
+                    "full_name": "Liam Carter (Inbound Portal)",
+                    "phone": "+17605550181",
+                    "doc_type": "PASSPORT",
+                    "lot_code": "LOT-AV-01",
+                    "down_cents": 350_000,
+                    "stage": "NEW_LEAD",
+                    "hitl_state": "AI_AUTONOMOUS",
+                    "origin": "WEB_PORTAL",
+                    "buyer_msg": "Hi, saw your Apple Valley parcels online. Can out-of-country buyers qualify with a valid Passport?",
+                    "sofia_msg": "Yes! You qualify directly with a Passport or ITIN with zero bank underwriting starting at $3,500 USD down.",
+                    "note": "[INITIAL DEMO LEAD] Inbound web inquiry on Apple Valley (LOT-AV-01) with Passport.",
+                    "hitl_reason": "",
+                },
+                {
+                    "full_name": "Maya Lin (Qualified Buyer)",
+                    "phone": "+17605550182",
+                    "doc_type": "ITIN",
+                    "lot_code": "LOT-VV-02",
+                    "down_cents": 500_000,
+                    "stage": "QUALIFIED_ITIN",
+                    "hitl_state": "AI_AUTONOMOUS",
+                    "origin": "SMS_OMNICHANNEL",
+                    "buyer_msg": "I have $5,000 USD ready for the 1-acre parcel near the I-15 corridor in Victorville.",
+                    "sofia_msg": "Confirmed — with $5,000 USD down on LOT-VV-02 you qualify immediately for 60-month seller financing.",
+                    "note": "[QUALIFIED BUYER] $5,000 USD down verified for Victorville I-15 parcel (LOT-VV-02).",
+                    "hitl_reason": "",
+                },
+                {
+                    "full_name": "Noah Brooks (HITL Exception)",
+                    "phone": "+17605550183",
+                    "doc_type": "ITIN",
+                    "lot_code": "LOT-HE-03",
+                    "down_cents": 550_000,
+                    "stage": "PENDING_HITL_APPROVAL",
+                    "hitl_state": "PENDING_HITL",
+                    "origin": "VOICE_GEMINI_LIVE",
+                    "buyer_msg": "Interested in the 2.5-acre Hesperia ranch parcel; I have $5,500 USD cash on hand to lock it in today.",
+                    "sofia_msg": "Policy minimum on Hesperia is $7,500 USD; I escalated your $5,500 USD offer to our Sales Director (HITL) for sign-off.",
+                    "note": "⚠️ [HITL DEMO ESCALATION] $5,500 USD offer on LOT-HE-03 (minimum $7,500 USD). Pending sign-off in Cockpit.",
+                    "hitl_reason": "Buyer offered $5,500 USD down on LOT-HE-03 (policy minimum $7,500 USD).",
+                },
+            ]
+        else:
+            initial_showcase = [
+                {
+                    "full_name": "Prospecto Inicial 01 (Nuevo Lead)",
+                    "phone": "+17605550181",
+                    "doc_type": "PASSPORT",
+                    "lot_code": "LOT-AV-01",
+                    "down_cents": 350_000,
+                    "stage": "NEW_LEAD",
+                    "hitl_state": "AI_AUTONOMOUS",
+                    "origin": "WEB_PORTAL",
+                    "buyer_msg": "Hola, vi la publicación de terrenos en Apple Valley. ¿Aceptan pasaporte vigente?",
+                    "sofia_msg": "¡Sí! Calificas directo con Pasaporte o ITIN sin bancos desde $3,500 USD de enganche.",
+                    "note": "[LEAD INICIAL DEMO] Consulta entrante por Apple Valley (LOT-AV-01) con Pasaporte.",
+                    "hitl_reason": "",
+                },
+                {
+                    "full_name": "Prospecto Inicial 02 (Calificado ITIN)",
+                    "phone": "+17605550182",
+                    "doc_type": "ITIN",
+                    "lot_code": "LOT-VV-02",
+                    "down_cents": 500_000,
+                    "stage": "QUALIFIED_ITIN",
+                    "hitl_state": "AI_AUTONOMOUS",
+                    "origin": "WHATSAPP_IA",
+                    "buyer_msg": "Tengo ITIN y $5,000 USD listos para el lote de 1 acre cerca de la autopista 15 en Victorville.",
+                    "sofia_msg": "Excelente, con $5,000 USD de enganche en LOT-VV-02 calificas inmediato a financiamiento directo.",
+                    "note": "[CALIFICADO DEMO ITIN] $5,000 USD de enganche verificados para Victorville (LOT-VV-02).",
+                    "hitl_reason": "",
+                },
+                {
+                    "full_name": "Prospecto Inicial 03 (Excepción HITL)",
+                    "phone": "+17605550183",
+                    "doc_type": "ITIN",
+                    "lot_code": "LOT-HE-03",
+                    "down_cents": 550_000,
+                    "stage": "PENDING_HITL_APPROVAL",
+                    "hitl_state": "PENDING_HITL",
+                    "origin": "VOICE_GEMINI_LIVE",
+                    "buyer_msg": "Me interesa el rancho de 2.5 acres en Hesperia; hoy cuento con $5,500 USD en mano para apartarlo.",
+                    "sofia_msg": "El enganche mínimo oficial en Hesperia es $7,500 USD; envié tu oferta de $5,500 USD al Director Comercial (HITL) para revisión.",
+                    "note": "⚠️ [ALERTA HITL DEMO] Oferta de $5,500 USD sobre LOT-HE-03 (mínimo $7,500 USD). Pendiente decisión en Cockpit.",
+                    "hitl_reason": "Prospecto ofrece $5,500 USD sobre LOT-HE-03 (mínimo oficial $7,500 USD).",
+                },
+            ]
         orchestrator = DualWriteCRMOrchestrator(settings=cfg)
         now = utc_now_iso()
         for item in initial_showcase:
@@ -445,7 +512,7 @@ async def reset_demo_state_endpoint(seed_ghl: bool = True) -> dict[str, Any]:
                             cid,
                             item["lot_code"],
                             item["down_cents"],
-                            "Prospecto ofrece $5,500 USD sobre LOT-HE-03 (mínimo oficial $7,500 USD).",
+                            item["hitl_reason"],
                             now,
                         ),
                     )
@@ -624,6 +691,7 @@ async def create_voice_session_endpoint(payload: VoiceSessionRequest) -> dict[st
     return await adapter.create_demo_session(
         buyer_name=payload.buyer_name,
         buyer_phone=payload.buyer_phone,
+        lang=payload.lang,
     )
 
 
@@ -655,7 +723,7 @@ async def gemini_live_spoken_turn_endpoint(
 ) -> dict[str, Any]:
     """
     Processes a spoken browser turn in `gemini_live` mode (zero phone number exposed!),
-    executing deterministic land/HITL guardrails and returning concise spoken Spanish for TTS.
+    executing deterministic land/HITL guardrails and returning concise spoken text for TTS.
     """
     turn_result = await handle_buyer_chat_turn(
         full_name=payload.buyer_name,
@@ -663,6 +731,7 @@ async def gemini_live_spoken_turn_endpoint(
         message=payload.spoken_text,
         channel="VOICE_GEMINI_LIVE",
         selected_lot_code=payload.selected_lot_code,
+        lang=payload.lang,
     )
     raw_reply = turn_result.get("reply") or turn_result.get("system_banner_es") or ""
     spoken_clean = (
@@ -672,7 +741,7 @@ async def gemini_live_spoken_turn_endpoint(
         .replace("✅", "")
         .replace("📋", "")
     )
-    audio_b64 = await synthesize_spanish_speech_mp3_b64(spoken_clean) if spoken_clean else ""
+    audio_b64 = await synthesize_speech_mp3_b64(spoken_clean, lang=payload.lang) if spoken_clean else ""
     return {
         "provider": "gemini_live",
         "exposes_phone_number": False,
@@ -715,16 +784,25 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
     """
     await websocket.accept()
     session_id = f"ws-gem-{utc_now_iso()[-12:].replace(':', '')}"
-    buyer_name = websocket.query_params.get("buyer_name", "Visitante Voz Web")
+    ws_lang = websocket.query_params.get("lang", "es")
+    is_en = (ws_lang or "es").lower().startswith("en")
+    buyer_name = websocket.query_params.get("buyer_name", "Web Voice Caller" if is_en else "Visitante Voz Web")
     buyer_phone = websocket.query_params.get("buyer_phone", "+17605550177")
     lot_code = websocket.query_params.get("lot_code", "LOT-AV-01")
-    transcript_lines: list[str] = [f"Sofía (t=0s CA §632): {CA_TWO_PARTY_NOTICE_ES}"]
+    notice = CA_TWO_PARTY_NOTICE_EN if is_en else CA_TWO_PARTY_NOTICE_ES
+    transcript_lines: list[str] = [f"Sofia (t=0s CA §632): {notice}"]
 
-    greeting_text = (
-        f"{CA_TWO_PARTY_NOTICE_ES} ¿En qué puedo ayudarte hoy? "
-        "Puedes preguntarme precios de terrenos, financiamiento con ITIN o estados donde tenemos cobertura."
-    )
-    greeting_mp3 = await synthesize_spanish_speech_mp3_b64(greeting_text)
+    if is_en:
+        greeting_text = (
+            f"{CA_TWO_PARTY_NOTICE_EN} How can I help you today? "
+            "You can ask about California parcel pricing, seller financing, or state coverage."
+        )
+    else:
+        greeting_text = (
+            f"{CA_TWO_PARTY_NOTICE_ES} ¿En qué puedo ayudarte hoy? "
+            "Puedes preguntarme precios de terrenos, financiamiento con ITIN o estados donde tenemos cobertura."
+        )
+    greeting_mp3 = await synthesize_speech_mp3_b64(greeting_text, lang=ws_lang)
 
     await websocket.send_json(
         {
@@ -743,6 +821,8 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
             msg = await websocket.receive_json()
             msg_type = msg.get("type")
             use_vertex = bool(msg.get("use_vertex"))
+            turn_lang = str(msg.get("lang") or ws_lang)
+            turn_is_en = turn_lang.lower().startswith("en")
             if msg_type == "user_audio":
                 import base64
 
@@ -756,10 +836,11 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
                     spoken_text=str(msg.get("hint_text") or ""),
                     audio_bytes=raw_audio,
                     audio_mime_type=mime_type,
+                    lang=turn_lang,
                 )
-                transcript_lines.append(f"Comprador (Audio): {vres['user_transcript']}")
+                transcript_lines.append(f"{'Caller' if turn_is_en else 'Comprador'} (Audio): {vres['user_transcript']}")
                 if vres["spoken_text_es"]:
-                    transcript_lines.append(f"Sofía (Vertex Gemini): {vres['spoken_text_es']}")
+                    transcript_lines.append(f"Sofia (Vertex Gemini): {vres['spoken_text_es']}")
                 await websocket.send_json(
                     {
                         "type": "assistant_utterance",
@@ -776,17 +857,18 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
                 utterance = str(msg.get("text") or "").strip()
                 if not utterance:
                     continue
-                transcript_lines.append(f"Comprador: {utterance}")
+                transcript_lines.append(f"{'Caller' if turn_is_en else 'Comprador'}: {utterance}")
                 if use_vertex:
                     vres = await run_vertex_gemini_voice_agent_turn(
                         buyer_name=buyer_name,
                         buyer_phone=buyer_phone,
                         lot_code=str(msg.get("lot_code") or lot_code),
                         spoken_text=utterance,
+                        lang=turn_lang,
                     )
                     reply = vres["spoken_text_es"]
                     if reply:
-                        transcript_lines.append(f"Sofía (Vertex Gemini): {reply}")
+                        transcript_lines.append(f"Sofia (Vertex Gemini): {reply}")
                     await websocket.send_json(
                         {
                             "type": "assistant_utterance",
@@ -807,10 +889,11 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
                         channel="VOICE_GEMINI_LIVE",
                         selected_lot_code=str(msg.get("lot_code") or lot_code),
                         include_audio=True,
+                        lang=turn_lang,
                     )
                     reply = (res.get("reply") or res.get("system_banner_es") or "").replace("**", "").replace("`", "")
                     if reply:
-                        transcript_lines.append(f"Sofía: {reply}")
+                        transcript_lines.append(f"Sofia: {reply}")
                     await websocket.send_json(
                         {
                             "type": "assistant_utterance",
@@ -832,7 +915,11 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
                     buyer_phone=buyer_phone,
                     lot_code=lot_code,
                     duration_seconds=duration,
-                    summary_es=f"Llamada Gemini Live completada ({len(transcript_lines)} turnos). Sincronizada a GoHighLevel.",
+                    summary_es=(
+                        f"Gemini Live web voice call completed ({len(transcript_lines)} turns). Synced to GoHighLevel API v2."
+                        if is_en
+                        else f"Llamada Gemini Live completada ({len(transcript_lines)} turnos). Sincronizada a GoHighLevel."
+                    ),
                     transcript_text="\n".join(transcript_lines),
                     ca_632_disclosure_played=True,
                 )
@@ -847,7 +934,11 @@ async def gemini_live_websocket_endpoint(websocket: WebSocket) -> None:
                 buyer_phone=buyer_phone,
                 lot_code=lot_code,
                 duration_seconds=30,
-                summary_es="Llamada Gemini Live cerrada por el navegador y sincronizada en GoHighLevel.",
+                summary_es=(
+                    "Gemini Live browser voice call closed and synced to GoHighLevel API v2."
+                    if is_en
+                    else "Llamada Gemini Live cerrada por el navegador y sincronizada en GoHighLevel."
+                ),
                 transcript_text="\n".join(transcript_lines),
                 ca_632_disclosure_played=True,
             )
